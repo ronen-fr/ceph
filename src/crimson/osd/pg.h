@@ -1185,6 +1185,8 @@ public:
   void release_backoffs(const hobject_t& begin, const hobject_t& end);
   /// lift all the PG's backoffs
   void release_pg_backoffs();
+  /// send the UNBLOCKs of the backoffs lifted
+  void send_unblocks(const std::vector<BackoffRegistry::Backoff>& lifted);
   void release_object_backoffs(const hobject_t& soid) final;
   /// the client acked a backoff of conn (ACK_BLOCK)
   void handle_backoff_ack(const crimson::net::Connection& conn,

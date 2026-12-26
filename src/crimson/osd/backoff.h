@@ -116,17 +116,10 @@ public:
       }
       auto& by_conn = p->second;
       for (auto q = by_conn.begin(); q != by_conn.end();) {
-        auto& b = q->second;
+        const auto& b = q->second;
         const int rr = cmp(b.begin, begin);
-        if (b.state != Backoff::state_t::DELETING &&
-            (rr == 0 || (rr > 0 && b.end < end))) {
-          lifted.push_back(b);
-          if (b.state == Backoff::state_t::NEW) {
-            b.state = Backoff::state_t::DELETING;
-            ++q;
-          } else {
-            q = by_conn.erase(q);
-          }
+        if (rr == 0 || (rr > 0 && b.end < end)) {
+          q = lift(by_conn, q, lifted);
         } else {
           ++q;
         }
@@ -136,9 +129,20 @@ public:
     return lifted;
   }
 
-  /// lift them all (see release())
+  /// lift them all, whatever their range. Note that this cannot be done by
+  /// calling release() with [hobject_t(), max): the backoffs of the last PG of
+  /// a pool end at max, i.e. not before the end of that range.
+  /// As in release(): one not acked yet is kept (DELETING) until its ack
   std::vector<Backoff> release_all() {
-    return release(hobject_t(), hobject_t::get_max());
+    std::vector<Backoff> lifted;
+    for (auto p = backoffs.begin(); p != backoffs.end();) {
+      auto& by_conn = p->second;
+      for (auto q = by_conn.begin(); q != by_conn.end();) {
+        q = lift(by_conn, q, lifted);
+      }
+      p = by_conn.empty() ? backoffs.erase(p) : std::next(p);
+    }
+    return lifted;
   }
 
   /// the client acked conn's backoff id. false if there is none
@@ -192,8 +196,29 @@ public:
   }
 
 private:
+  using by_conn_t = std::map<conn_key_t, Backoff>;
+
+  /// lift one backoff (unless already lifted), adding it to 'lifted'. Removed
+  /// if acked, otherwise kept (DELETING) until its ack.
+  /// Returns the iterator to the next one
+  static typename by_conn_t::iterator lift(
+    by_conn_t& by_conn,
+    typename by_conn_t::iterator q,
+    std::vector<Backoff>& lifted) {
+    auto& b = q->second;
+    if (b.state == Backoff::state_t::DELETING) {
+      return std::next(q);
+    }
+    lifted.push_back(b);
+    if (b.state == Backoff::state_t::NEW) {
+      b.state = Backoff::state_t::DELETING;
+      return std::next(q);
+    }
+    return by_conn.erase(q);
+  }
+
   /// by the object they start at, then by connection
-  std::map<hobject_t, std::map<conn_key_t, Backoff>> backoffs;
+  std::map<hobject_t, by_conn_t> backoffs;
 };
 
 } // namespace crimson::osd
