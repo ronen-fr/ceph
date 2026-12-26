@@ -391,13 +391,12 @@ ScrubScan::ifut<> ScrubScan::deep_scan_object(
   DEBUGDPP("obj: {}", pg, obj);
   using crimson::common::local_conf;
   auto &entry = ret.objects[obj.hobj];
-  auto progress_ref = std::make_unique<obj_scrub_progress_t>();
-  auto &progress = *progress_ref;
+  obj_scrub_progress_t progress;
 
-  co_await interruptor::repeat(
-    [FNAME, this, &progress, &obj, &entry, &pg]()
-    -> interruptible_future<seastar::stop_iteration>
-  {
+  // Note: a loop, and not a coroutine lambda passed to interruptor::repeat().
+  // repeat() moves the lambda once it is suspended, while the suspended
+  // coroutine still refers to the captures at their original location.
+  while (true) {
     if (const auto debug_sleep =
           local_conf().get_val<double>("osd_debug_deep_scrub_sleep");
         debug_sleep > 0) {
@@ -416,11 +415,11 @@ ScrubScan::ifut<> ScrubScan::deep_scan_object(
       // the whole map is to be discarded. See ScrubScan::run().
       DEBUGDPP("op: {}, obj: {}, progress: {} preempted",
                 pg, *this, obj, progress);
-      co_return seastar::stop_iteration::yes;
+      co_return;
     }
 
     auto store_read = [FNAME, this, &progress, &obj, &entry, &pg]()
-      -> interruptible_future<seastar::stop_iteration>
+      -> interruptible_future<>
     {
       DEBUGDPP("op: {}, obj: {}, progress: {} scanning data",
                 pg, *this, obj, progress);
@@ -452,14 +451,11 @@ ScrubScan::ifut<> ScrubScan::deep_scan_object(
           progress.offset = std::nullopt;
           return seastar::now();
         })
-      ).then([] {
-        return seastar::make_ready_future<seastar::stop_iteration>(
-               seastar::stop_iteration::no);
-      });
+      );
     };
 
     auto get_header = [FNAME, this, &progress, &obj, &entry, &pg]()
-      -> interruptible_future<seastar::stop_iteration>
+      -> interruptible_future<>
    {
       DEBUGDPP("op: {}, obj: {}, progress: {} scanning omap header",
                 pg, *this, obj, progress);
@@ -478,8 +474,6 @@ ScrubScan::ifut<> ScrubScan::deep_scan_object(
         })
       ).then([&progress] {
         progress.header_done = true;
-        return seastar::make_ready_future<seastar::stop_iteration>(
-               seastar::stop_iteration::no);
       });
     };
 
@@ -501,7 +495,7 @@ ScrubScan::ifut<> ScrubScan::deep_scan_object(
     };
 
     auto get_keys = [FNAME, this, &progress, &obj, &entry, &pg, start_from, callback]()
-      -> interruptible_future<seastar::stop_iteration>
+      -> interruptible_future<>
     {
       DEBUGDPP("op: {}, obj: {}, progress: {} scanning omap keys",
                 pg, *this, obj, progress);
@@ -541,24 +535,21 @@ ScrubScan::ifut<> ScrubScan::deep_scan_object(
           entry.read_error = true;
           return seastar::now();
         })
-      ).then([] {
-        return seastar::make_ready_future<seastar::stop_iteration>(
-               seastar::stop_iteration::no);
-      });
+      );
     };
 
     if (progress.offset) {
-      co_return co_await store_read();
+      co_await store_read();
     } else if (!progress.header_done) {
-      co_return co_await get_header();
+      co_await get_header();
     } else if (!progress.keys_done) {
-      co_return co_await get_keys();
+      co_await get_keys();
     } else {
       DEBUGDPP("op: {}, obj: {}, progress: {} done",
                 pg, *this, obj, progress);
-      co_return seastar::stop_iteration::yes;
+      co_return;
     }
-  }).finally([progress_ref=std::move(progress_ref)] {});
+  }
 }
 
 template class ScrubAsyncOpT<ScrubScan>;
