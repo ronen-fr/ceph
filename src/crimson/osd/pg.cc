@@ -1157,24 +1157,28 @@ void PG::add_object_backoff(const crimson::net::ConnectionXcoreRef& conn,
 
 void PG::release_backoffs(const hobject_t& begin, const hobject_t& end)
 {
-  LOG_PREFIX(PG::release_backoffs);
-  auto lifted = backoffs.release(begin, end);
-  if (lifted.empty()) {
-    return;
-  }
-  DEBUGDPP("[{},{}): {} backoffs", *this, begin, end, lifted.size());
-  shard_services.backoffs_were_lifted(lifted.size());
-  for (auto& b : lifted) {
-    std::ignore = b.conn->send(crimson::make_message<MOSDBackoff>(
-      pgid, get_osdmap_epoch(), CEPH_OSD_BACKOFF_OP_UNBLOCK, b.id, b.begin,
-      b.end));
-  }
+  send_unblocks(backoffs.release(begin, end));
 }
 
 void PG::release_pg_backoffs()
 {
   if (!backoffs.empty()) {
-    release_backoffs(hobject_t(), hobject_t::get_max());
+    send_unblocks(backoffs.release_all());
+  }
+}
+
+void PG::send_unblocks(const std::vector<BackoffRegistry::Backoff>& lifted)
+{
+  LOG_PREFIX(PG::send_unblocks);
+  if (lifted.empty()) {
+    return;
+  }
+  DEBUGDPP("{} backoffs", *this, lifted.size());
+  shard_services.backoffs_were_lifted(lifted.size());
+  for (const auto& b : lifted) {
+    std::ignore = b.conn->send(crimson::make_message<MOSDBackoff>(
+      pgid, get_osdmap_epoch(), CEPH_OSD_BACKOFF_OP_UNBLOCK, b.id, b.begin,
+      b.end));
   }
 }
 

@@ -137,6 +137,41 @@ TEST_F(TestBackoffRegistry, ReleaseThePg)
   EXPECT_EQ(2u, registry.release(pg_begin, pg_end).size());
 }
 
+// The last PG of a pool ends at hobject_t::get_max(), as does the only PG of a
+// single-PG pool. Its backoffs must be lifted, too.
+TEST_F(TestBackoffRegistry, ReleaseAllOfTheLastPg)
+{
+  constexpr unsigned pg_num = 32;
+  for (const unsigned ps : {0u, 1u, pg_num - 1}) {
+    const pg_t pg{ps, pool};
+    ASSERT_EQ(ps == pg_num - 1, pg.get_hobj_end(pg_num).is_max());
+    ASSERT_TRUE(registry.add(con1, spg_t{pg}, 1, pg.get_hobj_start(),
+                             pg.get_hobj_end(pg_num)));
+    ASSERT_TRUE(registry.ack(key1, 1));
+    EXPECT_EQ(1u, registry.release_all().size()) << "pg " << pg;
+    EXPECT_TRUE(registry.empty()) << "pg " << pg;
+  }
+
+  ASSERT_TRUE(pg_end.is_max());
+  ASSERT_TRUE(registry.add(con1, pgid, 1, pg_begin, pg_end));
+  EXPECT_EQ(1u, registry.release_all().size());
+}
+
+// An unacked backoff lifted by release_all() is kept until its ack, and is not
+// lifted again. Object backoffs are lifted with those of the PG.
+TEST_F(TestBackoffRegistry, ReleaseAllBeforeTheAck)
+{
+  ASSERT_TRUE(registry.add(con1, pgid, 1, pg_begin, pg_end));
+  ASSERT_TRUE(registry.add(con2, pgid, 2, object(7), object(7)));
+  ASSERT_TRUE(registry.ack(key2, 2));
+
+  EXPECT_EQ(2u, registry.release_all().size());
+  EXPECT_EQ(1u, registry.size());
+  EXPECT_TRUE(registry.release_all().empty());
+  EXPECT_TRUE(registry.ack(key1, 1));
+  EXPECT_TRUE(registry.empty());
+}
+
 // a connection's reset forgets its backoffs only
 TEST_F(TestBackoffRegistry, ForgetAConnection)
 {
